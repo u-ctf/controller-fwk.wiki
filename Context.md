@@ -24,23 +24,71 @@ type Context[K client.Object] interface {
     ImplementsCustomResource[K]        // Custom resource management
 }
 
-type ContextWithData[K client.Object, D any] interface {
+type ContextWithData[K client.Object, D any] struct {
     Context[K]                         // All Context functionality
-    Data() D                          // Type-safe custom data access
+    data D
+}
+
+func (c *ContextWithData[K, D]) Data() D {
+    return c.data
 }
 ```
 
-The Context wraps a standard Go `context.Context` and embeds `CustomResource[K]` for resource management.
+The Context wraps a standard Go `context.Context` and embeds `CustomResource[K]` for resource management. When you need additional data, `ContextWithData` extends this with type-safe access to your custom data through the `Data()` method.
 
-## The `any` Design Decision
+## Fully Generic Design
 
-You might notice that the custom data type in `ContextWithData` is defined as `D any` rather than something more constrained. This was a deliberate design choice to keep the Framework practical rather than theoretically pure.
+The Framework now uses a fully generic approach where both the custom resource type `K` and the data type `D` are carried through the type system. This means that when you create a `ContextWithData[*MyResource, *MyDataType]`, every function that accepts this context gets complete compile-time type safety for both the resource and the data.
 
-The alternative would be making every step function, every interface, and every helper method generic over both the custom resource type AND the data type. While this would provide stronger compile-time guarantees, it would also mean that every function signature in your controller would look like `func MyStep[K client.Object, D MyDataType](ctx ContextWithData[K, D])` instead of the current `func MyStep(ctx Context[K])`. This also enforces the Context to have to have UserData, while the current design allows for both. Maybe this is acceptable and even desirable, it's still up for debate.
+Unlike the previous design that required runtime type conversions, the new approach gives you direct access to your typed data without any reflection or type assertions. When you call `ctx.Data()`, you get back exactly the type you specified, and the compiler enforces this throughout your entire reconciliation pipeline.
 
-The reality is that within a single reconciler, you typically know exactly what data type you're working with. The `any` approach lets you write `ToContextWithData[*MyDataType]()` once when you need the data, rather than threading generic type parameters through dozens of function signatures. You get the type safety where it matters (at the conversion point) without drowning in generic boilerplate everywhere else.
+## Type Alias Recommendation
 
-This is something that could be revisited in the future as Go's generics mature and if there's community demand for stronger typing, but for now the ergonomics of `any` win out over theoretical purity. The Framework gives you the safety net of compile-time type checking when you explicitly convert to your data type, which catches most mistakes while keeping the code readable.
+Using the full generic types everywhere is possible, but it's highly encouraged to define type aliases in your API package to simplify usage throughout your codebase. You can define three key alias types that make working with the Framework much cleaner:
+
+```go
+// In your api/v1/types.go or similar
+package v1
+
+import ctrlfwk "github.com/u-ctf/controller-fwk"
+
+// MyAppContext is the context type used for MyApp controllers
+// This is an alias to simplify usage in other packages
+type MyAppContext = *ctrlfwk.ContextWithData[*MyApp, *MyAppData]
+
+// MyAppDependency is the dependency type used for MyApp controllers
+// This is an alias to simplify usage in other packages
+type MyAppDependency = ctrlfwk.GenericDependency[*MyApp, MyAppContext]
+
+// MyAppResource is the resource type used for MyApp controllers
+// This is an alias to simplify usage in other packages
+type MyAppResource = ctrlfwk.GenericResource[*MyApp, MyAppContext]
+```
+
+With these aliases, you can write clean, readable code throughout your controller:
+
+```go
+func (r *MyAppReconciler) GetResources(ctx MyAppContext, req ctrl.Request) ([]MyAppResource, error) {
+    // Clean, typed access to both resource and data
+    myApp := ctx.GetCustomResource()
+    myData := ctx.Data()
+    
+    // Your logic here...
+}
+
+func validateStep() ctrlfwk.Step[*MyApp] {
+    return ctrlfwk.Step[*MyApp]{
+        Name: "validate",
+        Step: func(ctx MyAppContext, logger logr.Logger, req ctrl.Request) ctrlfwk.StepResult {
+            // Direct typed access - no conversions needed
+            resource := ctx.GetCustomResource()
+            data := ctx.Data()
+            
+            // Your validation logic...
+        },
+    }
+}
+```
 
 ## Starting Simple: Basic Context Usage
 
@@ -49,11 +97,11 @@ Most controllers start simple, and Context makes that easy. When you create a ne
 ```go
 func (reconciler *WebAppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
     // Create framework context from standard Go context
-    fwkCtx := ctrlfwk.NewContext[*appsv1alpha1.WebApp](ctx)
+    fwkCtx := ctrlfwk.NewContext[*appsv1alpha1.WebApp](ctx, reconciler)
     
     // Use in stepper
-    stepper := ctrlfwk.NewStepperFor[*appsv1alpha1.WebApp](logger).
-        WithStep(ctrlfwk.NewFindControllerCustomResourceStep(reconciler)).
+    stepper := ctrlfwk.NewStepperFor(fwkCtx, logger).
+        WithStep(ctrlfwk.NewFindControllerCustomResourceStep(fwkCtx, reconciler)).
         WithStep(myCustomStep()).
         Build()
     
@@ -144,10 +192,10 @@ func (reconciler *WebAppReconciler) Reconcile(ctx context.Context, req ctrl.Requ
     }
     
     // Create context with custom data
-    fwkCtx := ctrlfwk.NewContextWithData[*appsv1alpha1.WebApp](ctx, data)
+    fwkCtx := ctrlfwk.NewContextWithData(ctx, reconciler, data)
     
-    stepper := ctrlfwk.NewStepperFor[*appsv1alpha1.WebApp](logger).
-        WithStep(ctrlfwk.NewFindControllerCustomResourceStep(reconciler)).
+    stepper := ctrlfwk.NewStepperFor(fwkCtx, logger).
+        WithStep(ctrlfwk.NewFindControllerCustomResourceStep(fwkCtx, reconciler)).
         WithStep(validateWithExternalAPIStep()).
         WithStep(processWithDatabaseStep()).
         WithStep(recordStatsStep()).
@@ -157,19 +205,19 @@ func (reconciler *WebAppReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 }
 ```
 
-In your steps, accessing this shared data is type-safe and straightforward:
+In your steps, accessing this shared data is now fully typed and requires no conversions:
 
 ```go
+// Define a type alias for cleaner signatures
+type WebAppContextWithData = *ctrlfwk.ContextWithData[*appsv1alpha1.WebApp, *ReconciliationData]
+
 func validateWithExternalAPIStep() ctrlfwk.Step[*appsv1alpha1.WebApp] {
     return ctrlfwk.Step[*appsv1alpha1.WebApp]{
         Name: "validate-external-api",
-        Step: func(ctx ctrlfwk.Context[*appsv1alpha1.WebApp], logger logr.Logger, req ctrl.Request) ctrlfwk.StepResult {
-            // Convert to context with data
-            dataCtx := ctrlfwk.ToContextWithData[*ReconciliationData](ctx)
-            
-            // Access both custom resource and shared data safely
-            webapp := dataCtx.GetCustomResource()
-            data := dataCtx.Data()
+        Step: func(ctx WebAppContextWithData, logger logr.Logger, req ctrl.Request) ctrlfwk.StepResult {
+            // Direct access to both custom resource and shared data - no conversions needed
+            webapp := ctx.GetCustomResource()
+            data := ctx.Data()
             
             // Use shared data
             client := data.ExternalAPIClient
@@ -192,11 +240,10 @@ func validateWithExternalAPIStep() ctrlfwk.Step[*appsv1alpha1.WebApp] {
 func processWithDatabaseStep() ctrlfwk.Step[*appsv1alpha1.WebApp] {
     return ctrlfwk.Step[*appsv1alpha1.WebApp]{
         Name: "process-database",
-        Step: func(ctx ctrlfwk.Context[*appsv1alpha1.WebApp], logger logr.Logger, req ctrl.Request) ctrlfwk.StepResult {
-            dataCtx := ctrlfwk.ToContextWithData[*ReconciliationData](ctx)
-            
-            webapp := dataCtx.GetCustomResource()
-            data := dataCtx.Data()
+        Step: func(ctx WebAppContextWithData, logger logr.Logger, req ctrl.Request) ctrlfwk.StepResult {
+            // Direct typed access - no conversions or type assertions
+            webapp := ctx.GetCustomResource()
+            data := ctx.Data()
             
             // Use validation results from previous step
             if !data.ValidationResults["image"] {
@@ -256,28 +303,27 @@ func (r *MyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Re
     data.APIClients["auth"] = r.authClient
     data.APIClients["billing"] = r.billingClient
     
-    fwkCtx := ctrlfwk.NewContextWithData[*MyResource](ctx, data)
+    fwkCtx := ctrlfwk.NewContextWithData(ctx, reconciler, data)
     // ...
 }
 ```
 
-**Be careful with context conversion.** When you're converting from basic Context to ContextWithData, make sure you know what you're doing:
+**Use consistent context types.** With the new fully generic approach, you should be consistent about which context type your steps expect. If you create a `ContextWithData`, all your steps should expect the same typed context:
 
 ```go
-func stepThatMayHaveData() ctrlfwk.Step[*MyResource] {
+// Define your context type alias once
+type MyResourceContextWithData = *ctrlfwk.ContextWithData[*MyResource, *ReconciliationData]
+
+func stepThatUsesData() ctrlfwk.Step[*MyResource] {
     return ctrlfwk.Step[*MyResource]{
-        Name: "flexible-step",
-        Step: func(ctx ctrlfwk.Context[*MyResource], logger logr.Logger, req ctrl.Request) ctrlfwk.StepResult {
+        Name: "data-aware-step", 
+        Step: func(ctx MyResourceContextWithData, logger logr.Logger, req ctrl.Request) ctrlfwk.StepResult {
             resource := ctx.GetCustomResource()
+            data := ctx.Data()
             
-            // Safe conversion, will panic if wrong type, so be sure of your context
-            if dataCtx, ok := ctx.(ctrlfwk.ContextWithData[*MyResource, *ReconciliationData]); ok {
-                // Use custom data
-                data := dataCtx.Data()
-                logger.Info("Using custom data", "stepCount", data.Metrics.StepsExecuted)
-            }
+            // Direct access to both resource and data - no type assertions needed
+            logger.Info("Using custom data", "stepCount", data.Metrics.StepsExecuted)
             
-            // Continue with basic functionality
             return ctrlfwk.ResultSuccess()
         },
     }
@@ -304,7 +350,7 @@ func (r *MyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Re
         CacheClient:  r.redisClient,
     }
     
-    fwkCtx := ctrlfwk.NewContextWithData[*MyResource](ctx, resources)
+    fwkCtx := ctrlfwk.NewContextWithData(ctx, reconciler, resources)
     // Steps can now access all external resources safely
 }
 ```
@@ -319,14 +365,16 @@ type ProcessingFlags struct {
     DebugMode      bool
 }
 
+// Define context type alias
+type MyResourceWithFlags = *ctrlfwk.ContextWithData[*MyResource, *ProcessingFlags]
+
 // Early step sets flags
 func analyzeResourceStep() ctrlfwk.Step[*MyResource] {
     return ctrlfwk.Step[*MyResource]{
         Name: "analyze",
-        Step: func(ctx ctrlfwk.Context[*MyResource], logger logr.Logger, req ctrl.Request) ctrlfwk.StepResult {
-            dataCtx := ctrlfwk.ToContextWithData[*ProcessingFlags](ctx)
-            resource := dataCtx.GetCustomResource()
-            flags := dataCtx.Data()
+        Step: func(ctx MyResourceWithFlags, logger logr.Logger, req ctrl.Request) ctrlfwk.StepResult {
+            resource := ctx.GetCustomResource()
+            flags := ctx.Data()
             
             // Set flags based on resource annotations
             flags.DebugMode = resource.Annotations["debug"] == "true"
@@ -341,9 +389,8 @@ func analyzeResourceStep() ctrlfwk.Step[*MyResource] {
 func processResourceStep() ctrlfwk.Step[*MyResource] {
     return ctrlfwk.Step[*MyResource]{
         Name: "process",
-        Step: func(ctx ctrlfwk.Context[*MyResource], logger logr.Logger, req ctrl.Request) ctrlfwk.StepResult {
-            dataCtx := ctrlfwk.ToContextWithData[*ProcessingFlags](ctx)
-            flags := dataCtx.Data()
+        Step: func(ctx MyResourceWithFlags, logger logr.Logger, req ctrl.Request) ctrlfwk.StepResult {
+            flags := ctx.Data()
             
             if flags.DryRun {
                 logger.Info("Dry run mode, skipping actual processing")
@@ -359,9 +406,21 @@ func processResourceStep() ctrlfwk.Step[*MyResource] {
 
 ## When Things Go Wrong
 
-The most common mistake is getting careless with type assertions. If you tell the Framework to convert a basic Context to a ContextWithData with the wrong type, it will panic. When in doubt, use the safe type assertion pattern with the `ok` check rather than assuming the conversion will work.
+The most common mistake is inconsistent context types. If you create a `ContextWithData[*MyResource, *MyDataType]` but your steps expect a basic `Context[*MyResource]`, you'll get compilation errors. Make sure all your steps that work together use the same context type signature.
 
 Another frequent issue is forgetting to initialize your custom data properly. Passing `nil` as your data will cause problems later when steps try to use it. Even if you're not sure what data you need yet, create an empty struct, you can always add fields later.
+
+```go
+// Wrong - passing nil data
+fwkCtx := ctrlfwk.NewContextWithData(ctx, reconciler, nil) // Will cause panics later
+
+// Right - initialize empty data structure
+data := &ReconciliationData{
+    ValidationResults: make(map[string]bool),
+    ProcessingStats:   ProcessingStats{},
+}
+fwkCtx := ctrlfwk.NewContextWithData(ctx, reconciler, data)
+```
 
 Finally, don't mix up the clean resource with the current resource. The clean resource is read-only and exists purely for patch generation. The current resource is what you modify. Trying to modify the clean resource won't work and will confuse you when your changes don't stick.
 
@@ -375,4 +434,4 @@ current := ctx.GetCustomResource()
 current.Status.Ready = true // This will be included in status patches
 ```
 
-Context is designed to grow with your needs. Start simple, add complexity gradually, and trust that the Framework is handling the hard concurrency and patching problems behind the scenes. With this foundation, you can focus on your business logic rather than wrestling with Kubernetes controller mechanics.
+Context is designed to grow with your needs. Start simple with basic typed contexts, add custom data when you need to share state between steps, and use type aliases to keep your code clean and readable. The fully generic design ensures you get compile-time safety throughout your reconciliation pipeline while the Framework handles all the hard concurrency and patching problems behind the scenes. With this foundation, you can focus on your business logic rather than wrestling with Kubernetes controller mechanics.
