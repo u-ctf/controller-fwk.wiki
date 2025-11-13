@@ -2,6 +2,8 @@
 
 The controller framework provides comprehensive instrumentation capabilities for observability, including logging, tracing, and metrics collection. This system allows you to monitor your controllers' behavior, debug issues, and gain insights into performance characteristics.
 
+Instrumentation can be used without using the full controller framework, making it a flexible choice for various applications. It does not rely on the framework's context nor generic types.
+
 ## Overview
 
 The instrumentation system is built around the `Instrumenter` interface, which provides:
@@ -18,10 +20,17 @@ The `Instrumenter` interface defines the contract for instrumentation providers:
 
 ```go
 type Instrumenter interface {
+    InstrumentRequestHandler(handler handler.TypedEventHandler[client.Object, reconcile.Request]) handler.TypedEventHandler[client.Object, reconcile.Request]
+    GetContextForRequest(req reconcile.Request) (*context.Context, bool)
+    GetContextForEvent(event any) *context.Context
+    NewQueue(mgr ctrl.Manager) func(controllerName string, rateLimiter workqueue.TypedRateLimiter[reconcile.Request]) workqueue.TypedRateLimitingInterface[reconcile.Request]
+    Cleanup(ctx *context.Context, req reconcile.Request)
     NewLogger(ctx context.Context) logr.Logger
+    Tracer
+}
+
+type Tracer interface {
     StartSpan(globalCtx *context.Context, localCtx context.Context, spanName string, opts ...trace.SpanStartOption) (context.Context, trace.Span)
-    GetContextForRequest(req reconcile.Request) (*context.Context, error)
-    Cleanup(globalCtx *context.Context, req reconcile.Request)
 }
 ```
 
@@ -107,8 +116,10 @@ func main() {
 
     // Use in your reconciler setup
     if err := (&YourReconciler{
-        Client:       mgr.GetClient(),
-        Instrumenter: instrumenter,
+        Client:        mgr.GetClient(),
+        Instrumenter:  instrumenter,
+        EventRecorder: mgr.GetEventRecorderFor("your-controller"),
+        RuntimeScheme: mgr.GetScheme(),
     }).SetupWithManager(mgr); err != nil {
         setupLog.Error(err, "unable to create controller")
         os.Exit(1)
@@ -225,8 +236,10 @@ func main() {
 
     // Use in your reconciler
     if err := (&YourReconciler{
-        Client:       mgr.GetClient(),
-        Instrumenter: instrumenter,
+        Client:        mgr.GetClient(),
+        Instrumenter:  instrumenter,
+        EventRecorder: mgr.GetEventRecorderFor("your-controller"),
+        RuntimeScheme: mgr.GetScheme(),
     }).SetupWithManager(mgr); err != nil {
         setupLog.Error(err, "unable to create controller")
         os.Exit(1)
@@ -250,7 +263,7 @@ Replace the standard controller builder with the instrumented version:
 
 ```go
 func (r *YourReconciler) SetupWithManager(mgr ctrl.Manager) error {
-    return instrument.InstrumentedControllerManagedBy(r, mgr).
+    return instrument.InstrumentedControllerManagedBy(r.Instrumenter, mgr).
         For(&yourv1.YourResource{}).
         Named("your-controller").
         Build(r)
@@ -265,17 +278,17 @@ Your reconciler can access instrumentation through the embedded `Instrumenter`:
 type YourReconciler struct {
     client.Client
     instrument.Instrumenter
+    record.EventRecorder
+    RuntimeScheme *runtime.Scheme
     // ... other fields
 }
 
 func (r *YourReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
     // Instrumentation is automatically applied by InstrumentedReconciler
-    logger := logf.FromContext(ctx) // Enhanced logger with context
+    // The logger is automatically enhanced with tracing context
     
     // Your reconciliation logic here
-    logger.Info("Starting reconciliation", "resource", req.NamespacedName)
-    
-    // ... reconciliation logic ...
+    // Logger is available via logf.FromContext(ctx)
     
     return ctrl.Result{}, nil
 }
@@ -368,6 +381,7 @@ If you're currently using manual instrumentation:
 2. Configure instrumenter at the manager level
 3. Use `InstrumentedControllerManagedBy` instead of standard builder
 4. Update reconciler struct to embed `instrument.Instrumenter`
+5. Pass the instrumenter as the first argument to `InstrumentedControllerManagedBy`
 
 ### Version Compatibility
 
