@@ -79,4 +79,3 @@ This is what an example controller looks like under the hood:
 ---
 
 *Built by the U-CTF team*
-
