@@ -1,81 +1,72 @@
-# Controller Framework (ctrlfwk) Wiki
+# Controller Framework (ctrlfwk)
 
-Welcome to the **Controller Framework** wiki! This framework provides a structured, step-based approach to building Kubernetes controllers using [controller-runtime](https://github.com/kubernetes-sigs/controller-runtime).
+Controller Framework is a generic layer on top of controller-runtime for writing Kubernetes controllers as an ordered sequence of typed reconciliation steps.
 
-## What is Controller Framework?
+The current API centers on four building blocks:
 
-Controller Framework is a powerful abstraction layer that sits on top of controller-runtime, making it easier to build maintainable and robust Kubernetes controllers. It transforms the traditional imperative approach into a declarative, step-based system that's easier to understand, test, and extend.
+- `Context[K]` and `ContextWithData[K, D]` for storing the custom resource and any reconciliation-scoped data.
+- `Step[K, C]` and `FinalStep[K, C]` for composing reconciliation logic.
+- `NewStepperFor(ctx, logger)` for building the execution pipeline.
+- Builder-based dependency and resource definitions for external objects and managed objects.
 
-### Key Benefits
+## Reconciliation model
 
-- **Step-based Reconciliation**: Break complex controller logic into manageable, discrete steps
-- **Dependency Management**: Handle external resource dependencies with built-in waiting and validation
-- **Resource Management**: Declaratively manage Kubernetes resources with lifecycle hooks
-- **Type Safety**: Full generic type support for your custom resources
-- **Minimal Migration**: Requires minimal changes to existing Kubebuilder controllers
-- **Builder Pattern**: Fluent APIs for creating resources and dependencies
-- **Observability**: Built-in instrumentation, logging, and error handling
-- **Testing**: Comprehensive mocking support for unit testing
+The typical flow is:
 
-## Framework Philosophy
+1. Create a framework context.
+2. Build a stepper with normal steps.
+3. Register a final step for status updates that must run on success, error, requeue, or early return.
+4. Execute the stepper with the framework context.
 
-The Controller Framework is built around several key principles:
+```go
+func (r *WidgetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	logger := logf.FromContext(ctx)
+	fwkCtx := ctrlfwk.NewContext[*widgetv1.Widget](ctx, r)
 
-### Declarative Over Imperative
-Instead of writing procedural reconciliation logic, you declare:
-- What **resources** your controller manages
-- What **dependencies** it requires
-- What **steps** should be executed in order
+	stepper := ctrlfwk.NewStepperFor[*widgetv1.Widget](fwkCtx, logger).
+		WithStep(ctrlfwk.NewFindControllerCustomResourceStep(fwkCtx, r)).
+		WithStep(ctrlfwk.NewResolveDynamicDependenciesStep(fwkCtx, r)).
+		WithStep(ctrlfwk.NewReconcileResourcesStep(fwkCtx, r)).
+		WithFinalStep(ctrlfwk.NewReadyConditionFinalStep(fwkCtx, r, ctrlfwk.SetReadyConditionFromResult(r))).
+		Build()
 
-### Composability
-Every component is designed to be:
-- **Reusable** across different controllers
-- **Testable** in isolation
-- **Extensible** with custom logic
-
-### Type Safety
-- Full generic support ensures compile-time safety
-- No runtime type casting or reflection surprises
-- Clear interfaces that guide implementation
-
-### Observability First
-- Built-in structured logging
-- Automatic instrumentation hooks
-- Clear error propagation and handling
-
-## Architecture Overview
-
-The framework builds on top a basic principle: Each reconciliation is a sequence of well-defined steps, where each step guide you towards achieving your desired state. In that sense, when the reconciliation process reaches the final step successfully, it indicates that the resource is in the desired "Ready" state. If any issues arise during the steps, the framework allows you to explicitly mark the resource as not ready and halt further processing.
-
-The framework also provides you with a bunch of pre-defined generic steps to handle common tasks like dependency resolution and resource reconciliation, while also allowing you to define custom steps for your specific logic.
-
-This is what an example controller looks like under the hood:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        Your Controller                          │
-├─────────────────────────────────────────────────────────────────┤
-│  Reconciler Interface  │  Dependencies  │    Resources          │
-├─────────────────────────────────────────────────────────────────┤
-│                          Stepper                                │
-│  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐    │
-│  │  Find   │ │Resolve  │ │Reconcile│ │ Custom  │ │   End   │    │
-│  │   CR    │ │  Deps   │ │Resources│ │  Steps  │ │  Step   │    │
-│  └─────────┘ └─────────┘ └─────────┘ └─────────┘ └─────────┘    │
-├─────────────────────────────────────────────────────────────────┤
-│                    Controller Framework                         │
-├─────────────────────────────────────────────────────────────────┤
-│                     Controller Runtime                          │
-└─────────────────────────────────────────────────────────────────┘
+	return stepper.Execute(fwkCtx, req)
+}
 ```
 
-## Getting Help
+## Important behavior
 
-- **Documentation**: Start with this wiki for comprehensive guides
-- **Discussions**: [GitHub Discussions](https://github.com/u-ctf/controller-fwk/discussions) for questions and ideas
-- **Issues**: [GitHub Issues](https://github.com/u-ctf/controller-fwk/issues) for bug reports and feature requests
-- **API Docs**: [pkg.go.dev](https://pkg.go.dev/github.com/u-ctf/controller-fwk) for API reference
+- `NewEndStep` is a normal step. It only runs if all prior steps succeeded.
+- `NewReadyConditionFinalStep` is the preferred way to keep the Ready condition in sync on all exit paths.
+- `PatchCustomResourceStatus(ctx, reconciler)` patches from the clean copy stored in the framework context.
+- `SetReadyCondition` and `SetReadyConditionFromResult` assume your CR status has a `Conditions []metav1.Condition` field.
 
----
+## Interface contracts
 
-*Built by the U-CTF team*
+At minimum, a reconciler must satisfy `ctrlfwk.Reconciler[K]`:
+
+```go
+type WidgetReconciler struct {
+	client.Client
+	RuntimeScheme *runtime.Scheme
+}
+
+var _ ctrlfwk.Reconciler[*widgetv1.Widget] = &WidgetReconciler{}
+
+func (WidgetReconciler) For(*widgetv1.Widget) {}
+```
+
+Additional interfaces enable more framework features:
+
+- `ReconcilerWithDependencies[K, C]` exposes `GetDependencies`.
+- `ReconcilerWithResources[K, C]` exposes `GetResources`.
+- `ReconcilerWithWatcher[K]` enables dynamic watch registration.
+
+## Documentation map
+
+- [Getting Started](Getting-Started) for the current minimal controller pattern.
+- [Context](Context) for custom-resource state and typed reconciliation data.
+- [Dependencies](Dependencies) for external object resolution.
+- [Resources](Resources) for managed object reconciliation.
+- [Watcher Interface](Watcher-Interface) for dynamic watches.
+- [Instrumentation](Instrumentation) for tracing and log propagation.
