@@ -29,6 +29,8 @@ var _ ctrlfwk.Reconciler[*appsv1alpha1.WebApp] = &WebAppReconciler{}
 func (WebAppReconciler) For(*appsv1alpha1.WebApp) {}
 ```
 
+(You might have to rename the scaffolded `Scheme` field to `RuntimeScheme`)
+
 If you plan to use dependencies or managed resources, also implement:
 
 - `ReconcilerWithDependencies[*WebApp, WebAppContext]`
@@ -64,11 +66,11 @@ The current API uses `NewStepperFor(ctx, logger)` plus fluent builder methods.
 ```go
 func (reconciler *WebAppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := logf.FromContext(ctx)
-	fwkCtx := ctrlfwk.NewContext[*appsv1alpha1.WebApp](ctx, reconciler)
+	fwkCtx := ctrlfwk.NewContext(ctx, reconciler)
 
-	stepper := ctrlfwk.NewStepperFor[*appsv1alpha1.WebApp](fwkCtx, logger).
+	stepper := ctrlfwk.NewStepperFor(fwkCtx, logger).
 		WithStep(ctrlfwk.NewFindControllerCustomResourceStep(fwkCtx, reconciler)).
-		WithStep(validationStep()).
+		// WithStep(myCustomStep()).
 		WithFinalStep(ctrlfwk.NewReadyConditionFinalStep(fwkCtx, reconciler, ctrlfwk.SetReadyConditionFromResult(reconciler))).
 		Build()
 
