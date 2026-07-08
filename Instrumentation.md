@@ -75,6 +75,7 @@ Add Sentry dependencies to your `go.mod`:
 ```bash
 go get github.com/getsentry/sentry-go
 go get github.com/getsentry/sentry-go/otel
+go get github.com/getsentry/sentry-go/otel/otlp
 ```
 
 > **Note for older versions**: If you're using sentry-go < v0.47.0, the setup used `sentryotel.NewSentrySpanProcessor()` and `sentryotel.NewSentryPropagator()` which were removed in v0.47.0.
