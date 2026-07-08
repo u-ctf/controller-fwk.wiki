@@ -77,36 +77,45 @@ go get github.com/getsentry/sentry-go
 go get github.com/getsentry/sentry-go/otel
 ```
 
+> **Note for older versions**: If you're using sentry-go < v0.47.0, the setup used `sentryotel.NewSentrySpanProcessor()` and `sentryotel.NewSentryPropagator()` which were removed in v0.47.0.
+
 ### Configuration
 
 ```go
 package main
 
 import (
+    "context"
+
     "github.com/getsentry/sentry-go"
     sentryotel "github.com/getsentry/sentry-go/otel"
+    sentryotlp "github.com/getsentry/sentry-go/otel/otlp"
     "go.opentelemetry.io/otel"
     sdktrace "go.opentelemetry.io/otel/sdk/trace"
-    
+
     "github.com/u-ctf/controller-fwk/instrument"
 )
 
 func main() {
+    ctx := context.Background()
+    dsn := "https://your-sentry-dsn@sentry.io/project-id"
+
     // Initialize Sentry
     sentry.Init(sentry.ClientOptions{
-        Dsn:              "https://your-sentry-dsn@sentry.io/project-id",
+        Dsn:              dsn,
         EnableTracing:    true,
         TracesSampleRate: 1.0, // Adjust sampling rate for production
         Environment:      "production", // or "development", "staging"
         Release:          "v1.0.0",
+        Integrations: func(i []sentry.Integration) []sentry.Integration {
+            return append(i, sentryotel.NewOtelIntegration())
+        },
     })
 
     // Set up OpenTelemetry with Sentry
-    tp := sdktrace.NewTracerProvider(
-        sdktrace.WithSpanProcessor(sentryotel.NewSentrySpanProcessor()),
-    )
+    exporter, _ := sentryotlp.NewTraceExporter(ctx, dsn)
+    tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exporter))
     otel.SetTracerProvider(tp)
-    otel.SetTextMapPropagator(sentryotel.NewSentryPropagator())
 
     // Create instrumenter with Sentry logger and tracer
     instrumenter := instrument.NewInstrumenter(mgr).
@@ -149,7 +158,7 @@ instrumenter := instrument.NewInstrumenter(mgr).
 
 With Sentry integration, you get:
 - **Error Tracking**: Automatic capture of reconciliation errors with stack traces
-- **Performance Monitoring**: Trace reconciliation performance across requests  
+- **Performance Monitoring**: Trace reconciliation performance across requests
 - **Release Tracking**: Link errors and performance to specific releases
 - **Context**: Rich context including Kubernetes resource information
 
@@ -178,7 +187,7 @@ import (
     "go.opentelemetry.io/otel/sdk/resource"
     sdktrace "go.opentelemetry.io/otel/sdk/trace"
     semconv "go.opentelemetry.io/otel/semconv/v1.4.0"
-    
+
     "github.com/u-ctf/controller-fwk/instrument"
 )
 
@@ -286,10 +295,10 @@ type YourReconciler struct {
 func (r *YourReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
     // Instrumentation is automatically applied by InstrumentedReconciler
     // The logger is automatically enhanced with tracing context
-    
+
     // Your reconciliation logic here
     // Logger is available via logf.FromContext(ctx)
-    
+
     return ctrl.Result{}, nil
 }
 ```
@@ -303,12 +312,12 @@ Create custom logger functions for specific needs:
 ```go
 func customLoggerFunc(ctx context.Context) logr.Logger {
     baseLogger := ctrl.Log.WithName("my-controller")
-    
+
     // Add custom context information
     if traceID := getTraceIDFromContext(ctx); traceID != "" {
         baseLogger = baseLogger.WithValues("traceId", traceID)
     }
-    
+
     return baseLogger
 }
 
